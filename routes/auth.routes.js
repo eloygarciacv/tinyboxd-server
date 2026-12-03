@@ -1,111 +1,163 @@
-const bcrypt = require("bcryptjs")
-const jwt = require("jsonwebtoken")
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 
 const router = require("express").Router();
 
-const { verifyToken } = require("../middlewares/auth.middlewares")
+const { verifyToken } = require("../middlewares/auth.middlewares");
+const User = require("../models/User.model");
+const {
+  isReservedUsername,
+  isValidEmail,
+  isValidUsername,
+  normalizeEmail,
+  normalizeUsername,
+} = require("../utils/user-validation");
 
-const User = require("../models/User.model")
+const PASSWORD_PATTERN = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)\S{6,20}$/;
+
+function getRequestBody(body) {
+  return body && typeof body === "object" && !Array.isArray(body) ? body : {};
+}
+
+function isDuplicateKeyError(error) {
+  return error?.code === 11000;
+}
+
+function duplicateKeyMessage(error) {
+  const duplicateField = Object.keys(error.keyPattern || {})[0];
+
+  if (duplicateField === "username") {
+    return "Username is already in use.";
+  }
+
+  return "Email is already registered.";
+}
 
 // POST "/api/auth/signup" => receive the user credentials and create the user document.
-router.post("/signup", async(req, res) => {
-  console.log(req.body)
+router.post("/signup", async (req, res, next) => {
+  const body = getRequestBody(req.body);
+  const email = normalizeEmail(body.email);
+  const username = normalizeUsername(body.username);
+  const { password } = body;
 
-  if (!req.body) {
-    res.status(400).json({message: "Body not received"})
-    return
+  if (!email || !username || typeof password !== "string" || !password) {
+    res
+      .status(400)
+      .json({ message: "Email, username and password are required." });
+    return;
   }
 
-  const { email, password, username } = req.body
-  //* Backend validations
-
-  // the email and password should be provided
-  if (!email || !password) {
-    res.status(400).json({message: "Email and Password are required"})
-    return // stop the route
+  if (!isValidEmail(email)) {
+    res.status(400).json({ message: "Please provide a valid email address." });
+    return;
   }
 
-  // the password needs to be strong enough
-  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)\S{6,20}$/
-  if (passwordRegex.test(password) === false) {
-    res.status(400).json({message: "Password not strong enough. Needs min 6 characters, max 20 characters, at least one uppercase, one lowercase and one number"})
-    return
+  if (!isValidUsername(username)) {
+    const message = isReservedUsername(username)
+      ? "That username is reserved."
+      : "Username must be 3-30 characters and use letters, numbers, hyphens or underscores.";
+
+    res.status(400).json({ message });
+    return;
   }
 
-  //* do on your own for the project
-  // the email should have the correct format
-
-
-  // the email should not exist in the database
-  const foundUser = await User.findOne({email: email})
-  if (foundUser) {
-    res.status(400).json({message: "User already registered with that email"})
-    return
+  if (!PASSWORD_PATTERN.test(password)) {
+    res.status(400).json({
+      message:
+        "Password must be 6-20 characters with at least one uppercase letter, one lowercase letter and one number.",
+    });
+    return;
   }
 
-  const passwordHash = await bcrypt.hash(password, 12)
+  try {
+    const [emailUser, usernameUser] = await Promise.all([
+      User.findOne({ email }).select("_id"),
+      User.findOne({ username }).select("_id"),
+    ]);
 
-  const newUser = {
-    email: email,
-    password: passwordHash,
-    username: username
+    if (emailUser) {
+      res.status(409).json({ message: "Email is already registered." });
+      return;
+    }
+
+    if (usernameUser) {
+      res.status(409).json({ message: "Username is already in use." });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    await User.create({
+      email,
+      passwordHash,
+      username,
+    });
+
+    res.status(201).json({ message: "User created." });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      res.status(409).json({ message: duplicateKeyMessage(error) });
+      return;
+    }
+
+    next(error);
   }
-
-  await User.create(newUser)
-  res.status(201).json({message: "User created"})
-
-})
-
-// POST "/api/auth/login" => receive the user credentials to authenticate the user. Also create and send the Auth Token.
-router.post("/login", async(req, res) => {
-  console.log(req.body)
-
-  if (!req.body) {
-    res.status(400).json({message: "Body not received"})
-    return
-  }
-
-  const { email, password } = req.body
-
-  // the email and password should be provided
-  if (!email || !password) {
-    res.status(400).json({message: "Email and Password are required"})
-    return // stop the route
-  }
-
-  // the user document should exist with that email
-  const foundUser = await User.findOne({email: email})
-  console.log(foundUser)
-  if (!foundUser) {
-    res.status(400).json({message: "User not found with that email"})
-    return
-  }
-
-  const isPasswordCorrect = await bcrypt.compare(password, foundUser.password)
-  if (!isPasswordCorrect) {
-    res.status(400).json({message: "Password not correct"})
-    return
-  }
-
-  // We have finished the authentication of the user. The user IS who they claim to be.
-  const payload = {
-    _id: foundUser._id,
-    email: foundUser.email,
-    role: foundUser.role,
-  }
-
-  const authToken = jwt.sign(payload, process.env.TOKEN_SECRET, {
-    expiresIn: "7d"
-  })
-
-  res.status(200).json({ authToken, payload })
-
-})
-
-// GET "/api/auth/verify" => receiving and validating the Auth Token and sending the user info to the frontend.
-router.get('/verify', verifyToken, (req, res) => {
-  res.status(200).json(req.payload);
 });
 
+// POST "/api/auth/login" => receive the user credentials to authenticate the user. Also create and send the Auth Token.
+router.post("/login", async (req, res, next) => {
+  const body = getRequestBody(req.body);
+  const email = normalizeEmail(body.email);
+  const { password } = body;
+
+  if (!email || typeof password !== "string" || !password) {
+    res.status(400).json({ message: "Email and password are required." });
+    return;
+  }
+
+  if (!isValidEmail(email)) {
+    res.status(400).json({ message: "Please provide a valid email address." });
+    return;
+  }
+
+  try {
+    const foundUser = await User.findOne({ email }).select("+passwordHash");
+
+    if (!foundUser?.passwordHash) {
+      res.status(401).json({ message: "Invalid email or password." });
+      return;
+    }
+
+    const isPasswordCorrect = await bcrypt.compare(
+      password,
+      foundUser.passwordHash,
+    );
+
+    if (!isPasswordCorrect) {
+      res.status(401).json({ message: "Invalid email or password." });
+      return;
+    }
+
+    const payload = {
+      _id: foundUser._id,
+      email: foundUser.email,
+      username: foundUser.username,
+      role: foundUser.role,
+    };
+
+    const authToken = jwt.sign(payload, process.env.TOKEN_SECRET, {
+      expiresIn: "7d",
+    });
+
+    res.status(200).json({ authToken, payload });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET "/api/auth/verify" => receiving and validating the Auth Token and sending the user info to the frontend.
+router.get("/verify", verifyToken, (req, res) => {
+  res.status(200).json(req.payload);
+});
 
 module.exports = router;
