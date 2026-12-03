@@ -7,8 +7,33 @@ try {
 }
 
 const mongoose = require("mongoose");
+const User = require("../models/User.model");
 const Concert = require("../models/Concert.model");
 const Counter = require("../models/Counter.model");
+const Log = require("../models/Log.model");
+const Review = require("../models/Review.model");
+const ReviewLike = require("../models/ReviewLike.model");
+const Activity = require("../models/Activity.model");
+const DailyRecommendation = require("../models/DailyRecommendation.model");
+
+const models = {
+  users: User,
+  concerts: Concert,
+  counters: Counter,
+  logs: Log,
+  reviews: Review,
+  reviewLikes: ReviewLike,
+  activities: Activity,
+  dailyRecommendations: DailyRecommendation,
+};
+
+function formatIndexes(indexes) {
+  return indexes.map(({ name, key, unique }) => ({
+    name,
+    key,
+    ...(unique ? { unique } : {}),
+  }));
+}
 
 async function bootstrap() {
   if (!process.env.MONGODB_URI) {
@@ -16,34 +41,27 @@ async function bootstrap() {
   }
 
   await mongoose.connect(process.env.MONGODB_URI);
-  await Promise.all([Concert.init(), Counter.init()]);
+  await Promise.all(
+    Object.values(models).map((currentModel) => currentModel.init()),
+  );
 
   const collections = await mongoose.connection.db
     .listCollections({}, { nameOnly: true })
     .toArray();
   const collectionNames = collections.map(({ name }) => name).sort();
-  const [concertIndexes, counterIndexes] = await Promise.all([
-    Concert.listIndexes(),
-    Counter.listIndexes(),
-  ]);
+  const indexEntries = await Promise.all(
+    Object.entries(models).map(async ([collectionName, currentModel]) => [
+      collectionName,
+      formatIndexes(await currentModel.listIndexes()),
+    ]),
+  );
 
   console.log(
     JSON.stringify(
       {
         database: mongoose.connection.name,
         collections: collectionNames,
-        indexes: {
-          concerts: concertIndexes.map(({ name, key, unique }) => ({
-            name,
-            key,
-            ...(unique ? { unique } : {}),
-          })),
-          counters: counterIndexes.map(({ name, key, unique }) => ({
-            name,
-            key,
-            ...(unique ? { unique } : {}),
-          })),
-        },
+        indexes: Object.fromEntries(indexEntries),
       },
       null,
       2,
