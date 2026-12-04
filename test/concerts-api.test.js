@@ -174,7 +174,6 @@ test("concert API supports pagination, search, limits, detail and validation", a
       author: { username: "listener" },
       text: "A beautiful performance.",
       rating: 5,
-      likesCount: 3,
       createdAt: new Date("2024-02-02T00:00:00.000Z"),
     },
   ];
@@ -254,7 +253,6 @@ test("concert API supports pagination, search, limits, detail and validation", a
       author: "listener",
       text: "A beautiful performance.",
       rating: 5,
-      likesCount: 3,
       createdAt: "2024-02-02T00:00:00.000Z",
     },
   ]);

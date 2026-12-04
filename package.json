@@ -9,6 +9,7 @@
     "db:bootstrap": "node scripts/db-bootstrap.js",
     "db:import:concerts": "node scripts/import-concerts.js",
     "test:concerts-api": "node --test test/concerts-api.test.js",
+    "test:reviews-api": "node --test test/reviews-api.test.js",
     "test:logs-api": "node --test test/logs-api.test.js",
     "test:importer": "node --test test/catalog-importer.test.js",
     "test:slugify": "node --test test/slugify.test.js",

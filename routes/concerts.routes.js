@@ -9,6 +9,7 @@ const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const PAGE_TOKEN_ENCODING = "base64url";
 const PAGE_TOKEN_LENGTH = 18;
+const REVIEW_CURSOR_LENGTH = 18;
 
 function parseLimit(value) {
   if (value === undefined) {
@@ -56,6 +57,36 @@ function decodePageToken(value) {
   }
 }
 
+function encodeReviewCursor(review) {
+  const token = Buffer.alloc(REVIEW_CURSOR_LENGTH);
+  token.writeUIntBE(new Date(review.createdAt).getTime(), 0, 6);
+  Buffer.from(review._id.toString(), "hex").copy(token, 6);
+
+  return token.toString(PAGE_TOKEN_ENCODING);
+}
+
+function decodeReviewCursor(value) {
+  try {
+    const token = Buffer.from(value, PAGE_TOKEN_ENCODING);
+
+    if (token.length !== REVIEW_CURSOR_LENGTH) {
+      return null;
+    }
+
+    const createdAt = new Date(token.readUIntBE(0, 6));
+    if (Number.isNaN(createdAt.getTime())) {
+      return null;
+    }
+
+    return {
+      createdAt,
+      id: new Types.ObjectId(token.subarray(6)),
+    };
+  } catch (error) {
+    return null;
+  }
+}
+
 function parseConcertId(value) {
   if (!/^\d+$/.test(value)) {
     return null;
@@ -67,6 +98,20 @@ function parseConcertId(value) {
   }
 
   return concertId;
+}
+
+function parseConcertReference(value) {
+  const referenceMatch = /^(\d+)(?:-(.+))?$/.exec(value);
+  if (!referenceMatch) {
+    return null;
+  }
+
+  const concertId = parseConcertId(referenceMatch[1]);
+  if (concertId === null) {
+    return null;
+  }
+
+  return { concertId, requestedSlug: referenceMatch[2] };
 }
 
 function publicConcertFields() {
@@ -98,9 +143,8 @@ function toPublicReview(review) {
   return {
     reviewId: review._id,
     author: review.author?.username || "Unknown user",
-    text: review.text,
+    text: review.text ?? null,
     rating: review.rating ?? null,
-    likesCount: review.likesCount,
     createdAt: review.createdAt,
   };
 }
@@ -114,21 +158,7 @@ function getReviewPreview(concertId) {
       },
     },
     {
-      $lookup: {
-        from: "reviewLikes",
-        localField: "_id",
-        foreignField: "review",
-        as: "likes",
-      },
-    },
-    {
-      $addFields: {
-        likesCount: { $size: "$likes" },
-      },
-    },
-    {
       $sort: {
-        likesCount: -1,
         createdAt: -1,
         _id: -1,
       },
@@ -154,7 +184,6 @@ function getReviewPreview(concertId) {
         text: 1,
         rating: 1,
         createdAt: 1,
-        likesCount: 1,
         "author.username": 1,
       },
     },
@@ -163,15 +192,15 @@ function getReviewPreview(concertId) {
 
 async function getConcertDetail(req, res, next) {
   try {
-    const referenceMatch = /^(\d+)(?:-(.+))?$/.exec(req.params.concertId);
-    const concertId = parseConcertId(referenceMatch?.[1] || "");
-    const requestedSlug = referenceMatch?.[2];
-    if (concertId === null) {
+    const reference = parseConcertReference(req.params.concertId);
+    if (!reference) {
       res
         .status(400)
         .json({ message: "concertId must be a positive integer." });
       return;
     }
+
+    const { concertId, requestedSlug } = reference;
 
     const concert = await Concert.findOne({ concertId })
       .select(publicConcertFields())
@@ -200,6 +229,81 @@ async function getConcertDetail(req, res, next) {
       canonicalPath: `/${concert.concertId}-${concert.slug}`,
       isCanonical:
         requestedSlug === undefined || requestedSlug === concert.slug,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getReviewList(req, res, next) {
+  try {
+    const unsupportedParameter = Object.keys(req.query).find(
+      (key) => !["cursor", "limit"].includes(key),
+    );
+    if (unsupportedParameter) {
+      res.status(400).json({
+        message: "Only cursor and limit are supported for review pagination.",
+      });
+      return;
+    }
+
+    const limit = parseLimit(req.query.limit);
+    if (limit === null) {
+      res.status(400).json({
+        message: `limit must be a positive integer no greater than ${MAX_LIMIT}.`,
+      });
+      return;
+    }
+
+    const reference = parseConcertReference(req.params.concertId);
+    if (!reference) {
+      res
+        .status(400)
+        .json({ message: "concertId must be a positive integer." });
+      return;
+    }
+
+    const concert = await Concert.findOne({ concertId: reference.concertId })
+      .select("_id concertId artist slug")
+      .lean();
+    if (!concert) {
+      res.status(404).json({ message: "Concert not found." });
+      return;
+    }
+
+    const filter = { concert: concert._id };
+    if (req.query.cursor !== undefined) {
+      const cursor = decodeReviewCursor(req.query.cursor);
+      if (!cursor) {
+        res.status(400).json({ message: "cursor is invalid." });
+        return;
+      }
+
+      filter.$or = [
+        { createdAt: { $lt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+      ];
+    }
+
+    const reviews = await Review.find(filter)
+      .select("author text rating createdAt")
+      .populate("author", "username")
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean();
+
+    const hasMore = reviews.length > limit;
+    const items = hasMore ? reviews.slice(0, limit) : reviews;
+
+    res.json({
+      concert: {
+        concertId: concert.concertId,
+        artist: concert.artist,
+        slug: concert.slug,
+      },
+      items: items.map(toPublicReview),
+      nextCursor: hasMore ? encodeReviewCursor(items[items.length - 1]) : null,
+      hasMore,
     });
   } catch (error) {
     next(error);
@@ -324,6 +428,8 @@ router.get("/:concertId/thumbnail", async (req, res, next) => {
     next(error);
   }
 });
+
+router.get("/:concertId/reviews", getReviewList);
 
 router.get("/:concertId", getConcertDetail);
 

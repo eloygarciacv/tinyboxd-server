@@ -43,7 +43,7 @@ reviewSchema.pre("validate", function requireReviewContent() {
 });
 
 reviewSchema.index({ author: 1, concert: 1 }, { unique: true });
-reviewSchema.index({ concert: 1, createdAt: -1 });
+reviewSchema.index({ concert: 1, createdAt: -1, _id: -1 });
 reviewSchema.index({ author: 1, createdAt: -1 });
 
 const Review = model("Review", reviewSchema);
