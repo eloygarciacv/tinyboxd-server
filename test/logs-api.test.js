@@ -6,6 +6,7 @@ const express = require("express");
 const { Types } = require("mongoose");
 
 const Concert = require("../models/Concert.model");
+const Activity = require("../models/Activity.model");
 const Log = require("../models/Log.model");
 const Review = require("../models/Review.model");
 const logsRouter = require("../routes/logs.routes");
@@ -83,6 +84,9 @@ function request(server, { method = "GET", path, token, body } = {}) {
 
 test("logs API supports the five New Log scenarios and protected edits", async (t) => {
   const originalConcertFindOne = Concert.findOne;
+  const originalActivityUpdateOne = Activity.updateOne;
+  const originalActivityDeleteOne = Activity.deleteOne;
+  const originalActivityDeleteMany = Activity.deleteMany;
   const originalLogFindOne = Log.findOne;
   const originalLogCreate = Log.create;
   const originalLogDeleteOne = Log.deleteOne;
@@ -91,6 +95,47 @@ test("logs API supports the five New Log scenarios and protected edits", async (
   const originalReviewDeleteOne = Review.deleteOne;
   const logs = [];
   const reviews = [];
+  const activities = [];
+
+  Activity.updateOne = async (filter, update) => {
+    const exists = activities.some(
+      (activity) =>
+        activity.actor.toString() === filter.actor.toString() &&
+        activity.type === filter.type &&
+        activity.concert.toString() === filter.concert.toString() &&
+        (activity.review?.toString() || null) ===
+          (filter.review?.toString() || null),
+    );
+
+    if (!exists) {
+      activities.push(createDocument(update.$setOnInsert));
+    }
+  };
+  Activity.deleteOne = async (filter) => {
+    const index = activities.findIndex(
+      (activity) =>
+        activity.actor.toString() === filter.actor.toString() &&
+        activity.type === filter.type &&
+        activity.concert.toString() === filter.concert.toString() &&
+        (activity.review?.toString() || null) ===
+          (filter.review?.toString() || null),
+    );
+    if (index === -1) return { deletedCount: 0 };
+    activities.splice(index, 1);
+    return { deletedCount: 1 };
+  };
+  Activity.deleteMany = async (filter) => {
+    const matching = activities.filter(
+      (activity) =>
+        activity.actor.toString() === filter.actor.toString() &&
+        activity.type === filter.type &&
+        activity.concert.toString() === filter.concert.toString(),
+    );
+    matching.forEach((activity) => {
+      activities.splice(activities.indexOf(activity), 1);
+    });
+    return { deletedCount: matching.length };
+  };
 
   Concert.findOne = ({ concertId }) =>
     query(concerts.find((concert) => concert.concertId === concertId));
@@ -159,6 +204,9 @@ test("logs API supports the five New Log scenarios and protected edits", async (
 
   t.after(() => {
     Concert.findOne = originalConcertFindOne;
+    Activity.updateOne = originalActivityUpdateOne;
+    Activity.deleteOne = originalActivityDeleteOne;
+    Activity.deleteMany = originalActivityDeleteMany;
     Log.findOne = originalLogFindOne;
     Log.create = originalLogCreate;
     Log.deleteOne = originalLogDeleteOne;
@@ -237,6 +285,18 @@ test("logs API supports the five New Log scenarios and protected edits", async (
   assert.equal(repeated.status, 200);
   assert.equal(logs.length, 5);
   assert.equal(reviews.length, 3);
+  assert.deepEqual(activities.map((activity) => activity.type).sort(), [
+    "likedConcert",
+    "likedConcert",
+    "reviewedConcert",
+    "reviewedConcert",
+    "reviewedConcert",
+    "watchedConcert",
+    "watchedConcert",
+    "watchedConcert",
+    "watchedConcert",
+    "watchedConcert",
+  ]);
 
   const removedReview = await request(server, {
     method: "PATCH",
@@ -249,6 +309,11 @@ test("logs API supports the five New Log scenarios and protected edits", async (
   assert.equal(removedReview.body.log.likedAt, null);
   assert.equal(logs.length, 5);
   assert.equal(reviews.length, 2);
+  assert.equal(
+    activities.filter((activity) => activity.concert.equals(concerts[4]._id))
+      .length,
+    1,
+  );
 
   const deleted = await request(server, {
     method: "DELETE",

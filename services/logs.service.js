@@ -3,6 +3,7 @@ const { Types } = require("mongoose");
 const Concert = require("../models/Concert.model");
 const Log = require("../models/Log.model");
 const Review = require("../models/Review.model");
+const { removeActivities, syncActivities } = require("./activity.service");
 
 class LogServiceError extends Error {
   constructor(status, message) {
@@ -283,6 +284,12 @@ async function upsertLog({
     reviewInput,
     removeReview: body.removeReview === true,
   });
+  await syncActivities({
+    actor: user,
+    concert: concert._id,
+    log,
+    review,
+  });
 
   return {
     created,
@@ -300,6 +307,7 @@ async function deleteLog({ userId, requestedConcertId }) {
     Log.deleteOne({ user, concert: concert._id }),
     Review.deleteOne({ author: user, concert: concert._id }),
   ]);
+  await removeActivities({ actor: user, concert: concert._id });
 
   return {
     concertId,

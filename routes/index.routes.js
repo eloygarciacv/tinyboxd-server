@@ -14,4 +14,7 @@ router.use("/concerts", concertsRouter);
 const logsRouter = require("./logs.routes");
 router.use("/logs", logsRouter);
 
+const activityRouter = require("./activity.routes");
+router.use("/activity", activityRouter);
+
 module.exports = router;

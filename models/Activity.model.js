@@ -37,6 +37,10 @@ const activitySchema = new Schema(
 activitySchema.index({ createdAt: -1, _id: -1 });
 activitySchema.index({ actor: 1, createdAt: -1 });
 activitySchema.index({ concert: 1, createdAt: -1 });
+activitySchema.index(
+  { actor: 1, type: 1, concert: 1, review: 1 },
+  { unique: true },
+);
 
 const Activity = model("Activity", activitySchema);
 
