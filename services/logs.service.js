@@ -315,8 +315,26 @@ async function deleteLog({ userId, requestedConcertId }) {
   };
 }
 
+async function getLog({ userId, requestedConcertId }) {
+  const user = assertUserId(userId);
+  const concertId = parseConcertId(requestedConcertId);
+  const concert = await findConcert(concertId);
+
+  const [log, review] = await Promise.all([
+    Log.findOne({ user, concert: concert._id }),
+    Review.findOne({ author: user, concert: concert._id }),
+  ]);
+
+  return {
+    concertId,
+    log: log ? toLogResponse(log, concertId) : null,
+    review: toReviewResponse(review, concertId),
+  };
+}
+
 module.exports = {
   LogServiceError,
   deleteLog,
+  getLog,
   upsertLog,
 };

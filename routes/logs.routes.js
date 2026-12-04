@@ -1,7 +1,7 @@
 const router = require("express").Router();
 
 const { verifyToken } = require("../middlewares/auth.middlewares");
-const { deleteLog, upsertLog } = require("../services/logs.service");
+const { deleteLog, getLog, upsertLog } = require("../services/logs.service");
 
 function getBody(body) {
   return body && typeof body === "object" && !Array.isArray(body) ? body : null;
@@ -17,6 +17,19 @@ function handleRouteError(error, res, next) {
 }
 
 router.use(verifyToken);
+
+router.get("/:concertId", async (req, res, next) => {
+  try {
+    const result = await getLog({
+      userId: req.payload._id,
+      requestedConcertId: req.params.concertId,
+    });
+
+    res.status(200).json(result);
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
 
 router.post("/", async (req, res, next) => {
   try {

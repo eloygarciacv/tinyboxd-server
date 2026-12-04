@@ -216,6 +216,16 @@ test("logs API supports the five New Log scenarios and protected edits", async (
     server.close();
   });
 
+  const emptyLog = await request(server, {
+    method: "GET",
+    path: "/api/logs/1",
+    token,
+  });
+  assert.deepEqual(emptyLog, {
+    status: 200,
+    body: { concertId: 1, log: null, review: null },
+  });
+
   const watchedOnly = await request(server, {
     method: "POST",
     path: "/api/logs",
@@ -270,6 +280,24 @@ test("logs API supports the five New Log scenarios and protected edits", async (
   assert.equal(textAndRating.status, 201);
   assert.equal(textAndRating.body.review.rating, 5);
   assert.ok(textAndRating.body.log.likedAt);
+
+  const existingLog = await request(server, {
+    method: "GET",
+    path: "/api/logs/5",
+    token,
+  });
+  assert.equal(existingLog.status, 200);
+  assert.equal(existingLog.body.concertId, 5);
+  assert.ok(existingLog.body.log.watchedAt);
+  assert.ok(existingLog.body.log.likedAt);
+  assert.deepEqual(existingLog.body.review, {
+    id: existingLog.body.review.id,
+    concertId: 5,
+    text: "The full set is fantastic.",
+    rating: 5,
+    createdAt: existingLog.body.review.createdAt,
+    updatedAt: existingLog.body.review.updatedAt,
+  });
 
   const repeated = await request(server, {
     method: "POST",
