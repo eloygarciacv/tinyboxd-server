@@ -1,6 +1,6 @@
 const RESERVED_USERNAMES = new Set([
-  "login",
-  "signup",
+  "sign-in",
+  "create-account",
   "today",
   "archive",
   "activity",

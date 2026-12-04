@@ -33,8 +33,8 @@ function duplicateKeyMessage(error) {
   return "Email is already registered.";
 }
 
-// POST "/api/auth/signup" => receive the user credentials and create the user document.
-router.post("/signup", async (req, res, next) => {
+// POST "/api/auth/create-account" => receive the user credentials and create the user document.
+router.post("/create-account", async (req, res, next) => {
   const body = getRequestBody(req.body);
   const email = normalizeEmail(body.email);
   const username = normalizeUsername(body.username);
@@ -104,8 +104,8 @@ router.post("/signup", async (req, res, next) => {
   }
 });
 
-// POST "/api/auth/login" => receive the user credentials to authenticate the user. Also create and send the Auth Token.
-router.post("/login", async (req, res, next) => {
+// POST "/api/auth/sign-in" => receive the user credentials to authenticate the user. Also create and send the Auth Token.
+router.post("/sign-in", async (req, res, next) => {
   const body = getRequestBody(req.body);
   const email = normalizeEmail(body.email);
   const { password } = body;

@@ -73,11 +73,17 @@ function publicConcertFields() {
   return "concertId artist slug description publishedAt thumbnailUrl youtube.videoId youtube.viewCount youtube.likeCount";
 }
 
-function toPublicConcert(concert) {
+function getThumbnailProxyUrl(req, concertId) {
+  return `${req.protocol}://${req.get("host")}/api/concerts/${concertId}/thumbnail`;
+}
+
+function toPublicConcert(concert, req) {
   const { _id, youtube, ...publicConcert } = concert;
+  delete publicConcert.thumbnailUrl;
 
   return {
     ...publicConcert,
+    thumbnailUrl: getThumbnailProxyUrl(req, concert.concertId),
     youtube: youtube
       ? {
           videoId: youtube.videoId,
@@ -86,6 +92,118 @@ function toPublicConcert(concert) {
         }
       : undefined,
   };
+}
+
+function toPublicReview(review) {
+  return {
+    reviewId: review._id,
+    author: review.author?.username || "Unknown user",
+    text: review.text,
+    rating: review.rating ?? null,
+    likesCount: review.likesCount,
+    createdAt: review.createdAt,
+  };
+}
+
+function getReviewPreview(concertId) {
+  return Review.aggregate([
+    {
+      $match: {
+        concert: concertId,
+        text: { $exists: true, $ne: "" },
+      },
+    },
+    {
+      $lookup: {
+        from: "reviewLikes",
+        localField: "_id",
+        foreignField: "review",
+        as: "likes",
+      },
+    },
+    {
+      $addFields: {
+        likesCount: { $size: "$likes" },
+      },
+    },
+    {
+      $sort: {
+        likesCount: -1,
+        createdAt: -1,
+        _id: -1,
+      },
+    },
+    { $limit: 3 },
+    {
+      $lookup: {
+        from: "users",
+        localField: "author",
+        foreignField: "_id",
+        as: "author",
+      },
+    },
+    {
+      $unwind: {
+        path: "$author",
+        preserveNullAndEmptyArrays: true,
+      },
+    },
+    {
+      $project: {
+        _id: 1,
+        text: 1,
+        rating: 1,
+        createdAt: 1,
+        likesCount: 1,
+        "author.username": 1,
+      },
+    },
+  ]);
+}
+
+async function getConcertDetail(req, res, next) {
+  try {
+    const referenceMatch = /^(\d+)(?:-(.+))?$/.exec(req.params.concertId);
+    const concertId = parseConcertId(referenceMatch?.[1] || "");
+    const requestedSlug = referenceMatch?.[2];
+    if (concertId === null) {
+      res
+        .status(400)
+        .json({ message: "concertId must be a positive integer." });
+      return;
+    }
+
+    const concert = await Concert.findOne({ concertId })
+      .select(publicConcertFields())
+      .lean();
+
+    if (!concert) {
+      res.status(404).json({ message: "Concert not found." });
+      return;
+    }
+
+    const [watchedCount, likedCount, reviewCount, reviews] = await Promise.all([
+      Log.countDocuments({ concert: concert._id, watchedAt: { $ne: null } }),
+      Log.countDocuments({
+        concert: concert._id,
+        likedAt: { $exists: true, $ne: null },
+      }),
+      Review.countDocuments({ concert: concert._id }),
+      getReviewPreview(concert._id),
+    ]);
+
+    res.json({
+      concert: toPublicConcert(concert, req),
+      stats: { watchedCount, likedCount, reviewCount },
+      reviews: reviews.map(toPublicReview),
+      reviewsPath: `/${concert.concertId}-${concert.slug}/reviews`,
+      canonicalPath: `/${concert.concertId}-${concert.slug}`,
+      isCanonical:
+        requestedSlug === undefined || requestedSlug === concert.slug,
+    });
+  } catch (error) {
+    next(error);
+  }
 }
 
 router.get("/", async (req, res, next) => {
@@ -111,6 +229,8 @@ router.get("/", async (req, res, next) => {
       filter.artist = { $regex: escapeRegex(search), $options: "i" };
     }
 
+    const totalFilter = { ...filter };
+
     if (req.query.page !== undefined) {
       const pageToken = decodePageToken(req.query.page);
       if (!pageToken) {
@@ -124,26 +244,30 @@ router.get("/", async (req, res, next) => {
       ];
     }
 
-    const concerts = await Concert.find(filter)
-      .select(publicConcertFields())
-      .sort({ publishedAt: -1, _id: -1 })
-      .limit(limit + 1)
-      .lean();
+    const [total, concerts] = await Promise.all([
+      Concert.countDocuments(totalFilter),
+      Concert.find(filter)
+        .select(publicConcertFields())
+        .sort({ publishedAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean(),
+    ]);
 
     const hasMore = concerts.length > limit;
     const items = hasMore ? concerts.slice(0, limit) : concerts;
 
     res.json({
-      items: items.map(toPublicConcert),
+      items: items.map((concert) => toPublicConcert(concert, req)),
       nextPageToken: hasMore ? encodePageToken(items[items.length - 1]) : null,
       hasMore,
+      total,
     });
   } catch (error) {
     next(error);
   }
 });
 
-router.get("/:concertId", async (req, res, next) => {
+router.get("/:concertId/thumbnail", async (req, res, next) => {
   try {
     const concertId = parseConcertId(req.params.concertId);
     if (concertId === null) {
@@ -154,30 +278,53 @@ router.get("/:concertId", async (req, res, next) => {
     }
 
     const concert = await Concert.findOne({ concertId })
-      .select(publicConcertFields())
+      .select("thumbnailUrl")
       .lean();
 
-    if (!concert) {
-      res.status(404).json({ message: "Concert not found." });
+    if (!concert?.thumbnailUrl) {
+      res.status(404).json({ message: "Concert thumbnail not found." });
       return;
     }
 
-    const [watchedCount, likedCount, reviewCount] = await Promise.all([
-      Log.countDocuments({ concert: concert._id, watchedAt: { $ne: null } }),
-      Log.countDocuments({
-        concert: concert._id,
-        likedAt: { $exists: true, $ne: null },
-      }),
-      Review.countDocuments({ concert: concert._id }),
-    ]);
+    const sourceUrl = new URL(concert.thumbnailUrl);
+    if (
+      sourceUrl.protocol !== "https:" ||
+      sourceUrl.hostname !== "i.ytimg.com"
+    ) {
+      res.status(502).json({ message: "Concert thumbnail source is invalid." });
+      return;
+    }
 
-    res.json({
-      concert: toPublicConcert(concert),
-      stats: { watchedCount, likedCount, reviewCount },
+    const upstreamResponse = await fetch(sourceUrl, {
+      signal: AbortSignal.timeout(10000),
     });
+    if (!upstreamResponse.ok) {
+      res
+        .status(502)
+        .json({ message: "Concert thumbnail could not be fetched." });
+      return;
+    }
+
+    const contentType = upstreamResponse.headers.get("content-type") || "";
+    if (!contentType.startsWith("image/")) {
+      res
+        .status(502)
+        .json({ message: "Concert thumbnail source is not an image." });
+      return;
+    }
+
+    const imageBuffer = Buffer.from(await upstreamResponse.arrayBuffer());
+    res.set({
+      "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+      "Content-Type": contentType,
+      "Content-Length": imageBuffer.length.toString(),
+    });
+    res.send(imageBuffer);
   } catch (error) {
     next(error);
   }
 });
+
+router.get("/:concertId", getConcertDetail);
 
 module.exports = router;

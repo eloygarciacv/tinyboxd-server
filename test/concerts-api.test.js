@@ -129,15 +129,36 @@ function request(server, path) {
   });
 }
 
+function requestRaw(server, path) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(`${server.url}${path}`, (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      })
+      .on("error", reject);
+  });
+}
+
 test("concert API supports pagination, search, limits, detail and validation", async (t) => {
   const originalFind = Concert.find;
+  const originalCountDocuments = Concert.countDocuments;
   const originalFindOne = Concert.findOne;
   const originalLogCount = Log.countDocuments;
   const originalReviewCount = Review.countDocuments;
+  const originalReviewAggregate = Review.aggregate;
   const app = express();
   const server = http.createServer(app);
 
   Concert.find = (filter) => createQuery(filterConcerts(filter));
+  Concert.countDocuments = async (filter) => filterConcerts(filter).length;
   Concert.findOne = ({ concertId }) => ({
     select() {
       return this;
@@ -147,12 +168,24 @@ test("concert API supports pagination, search, limits, detail and validation", a
   });
   Log.countDocuments = async (filter) => (filter.likedAt ? 2 : 4);
   Review.countDocuments = async () => 1;
+  Review.aggregate = async () => [
+    {
+      _id: "review-1",
+      author: { username: "listener" },
+      text: "A beautiful performance.",
+      rating: 5,
+      likesCount: 3,
+      createdAt: new Date("2024-02-02T00:00:00.000Z"),
+    },
+  ];
 
   t.after(() => {
     Concert.find = originalFind;
+    Concert.countDocuments = originalCountDocuments;
     Concert.findOne = originalFindOne;
     Log.countDocuments = originalLogCount;
     Review.countDocuments = originalReviewCount;
+    Review.aggregate = originalReviewAggregate;
     server.close();
   });
 
@@ -167,9 +200,18 @@ test("concert API supports pagination, search, limits, detail and validation", a
     [3, 4],
   );
   assert.equal(firstPage.body.hasMore, true);
+  assert.equal(firstPage.body.total, 4);
   assert.ok(firstPage.body.nextPageToken);
   assert.equal(firstPage.body.nextPageToken.length, 24);
   assert.equal(firstPage.body.items[0]._id, undefined);
+  assert.equal(
+    firstPage.body.items[0].thumbnailUrl,
+    `${server.url}/api/concerts/3/thumbnail`,
+  );
+  assert.equal(
+    firstPage.body.items[0].thumbnailUrl.includes("example.com"),
+    false,
+  );
   assert.equal(firstPage.body.items[0].youtube.lastSyncedAt, undefined);
 
   const secondPage = await request(
@@ -182,6 +224,7 @@ test("concert API supports pagination, search, limits, detail and validation", a
     [2, 1],
   );
   assert.equal(secondPage.body.hasMore, false);
+  assert.equal(secondPage.body.total, 4);
   assert.equal(secondPage.body.nextPageToken, null);
 
   const search = await request(server, "/api/concerts?search=bey");
@@ -190,6 +233,7 @@ test("concert API supports pagination, search, limits, detail and validation", a
     search.body.items.map((item) => item.concertId),
     [4, 2],
   );
+  assert.equal(search.body.total, 2);
 
   const cappedLimit = await request(server, "/api/concerts?limit=999");
   assert.equal(cappedLimit.status, 200);
@@ -204,6 +248,24 @@ test("concert API supports pagination, search, limits, detail and validation", a
     likedCount: 2,
     reviewCount: 1,
   });
+  assert.deepEqual(detail.body.reviews, [
+    {
+      reviewId: "review-1",
+      author: "listener",
+      text: "A beautiful performance.",
+      rating: 5,
+      likesCount: 3,
+      createdAt: "2024-02-02T00:00:00.000Z",
+    },
+  ]);
+  assert.equal(detail.body.canonicalPath, "/2-beyonce");
+  assert.equal(detail.body.reviewsPath, "/2-beyonce/reviews");
+  assert.equal(detail.body.isCanonical, true);
+
+  const nonCanonicalDetail = await request(server, "/api/concerts/2-old-name");
+  assert.equal(nonCanonicalDetail.status, 200);
+  assert.equal(nonCanonicalDetail.body.concert.concertId, 2);
+  assert.equal(nonCanonicalDetail.body.isCanonical, false);
 
   const invalidId = await request(server, "/api/concerts/not-a-number");
   assert.equal(invalidId.status, 400);
@@ -213,4 +275,59 @@ test("concert API supports pagination, search, limits, detail and validation", a
 
   const invalidPage = await request(server, "/api/concerts?page=invalid");
   assert.equal(invalidPage.status, 400);
+});
+
+test("thumbnail proxy returns images without exposing the source URL", async (t) => {
+  const originalFindOne = Concert.findOne;
+  const originalFetch = global.fetch;
+  const app = express();
+  const server = http.createServer(app);
+  const validConcert = {
+    thumbnailUrl: "https://i.ytimg.com/vi/video-3/hqdefault.jpg",
+  };
+
+  Concert.findOne = ({ concertId }) => ({
+    select() {
+      return this;
+    },
+    lean: async () => (concertId === 3 ? validConcert : null),
+  });
+  global.fetch = async (url) => {
+    assert.equal(url.toString(), validConcert.thumbnailUrl);
+    return {
+      ok: true,
+      headers: { get: () => "image/jpeg" },
+      arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer,
+    };
+  };
+
+  t.after(() => {
+    Concert.findOne = originalFindOne;
+    global.fetch = originalFetch;
+    server.close();
+  });
+
+  app.use("/api/concerts", concertsRouter);
+  await new Promise((resolve) => server.listen(0, resolve));
+  server.url = `http://127.0.0.1:${server.address().port}`;
+
+  const image = await requestRaw(server, "/api/concerts/3/thumbnail");
+  assert.equal(image.status, 200);
+  assert.equal(image.headers["content-type"], "image/jpeg");
+  assert.deepEqual(image.body, Buffer.from([1, 2, 3]));
+
+  const invalidSource = await requestRaw(server, "/api/concerts/2/thumbnail");
+  assert.equal(invalidSource.status, 404);
+
+  Concert.findOne = ({ concertId }) => ({
+    select() {
+      return this;
+    },
+    lean: async () =>
+      concertId === 4
+        ? { thumbnailUrl: "https://example.com/image.jpg" }
+        : null,
+  });
+  const rejectedSource = await requestRaw(server, "/api/concerts/4/thumbnail");
+  assert.equal(rejectedSource.status, 502);
 });
