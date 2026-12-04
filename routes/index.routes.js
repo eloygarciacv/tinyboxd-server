@@ -17,4 +17,7 @@ router.use("/logs", logsRouter);
 const activityRouter = require("./activity.routes");
 router.use("/activity", activityRouter);
 
+const recommendationsRouter = require("./recommendations.routes");
+router.use("/recommendations", recommendationsRouter);
+
 module.exports = router;

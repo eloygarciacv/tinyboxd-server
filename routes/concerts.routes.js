@@ -4,6 +4,11 @@ const { Types } = require("mongoose");
 const Concert = require("../models/Concert.model");
 const Log = require("../models/Log.model");
 const Review = require("../models/Review.model");
+const {
+  publicConcertFields,
+  toPublicConcert,
+} = require("../utils/public-concert");
+const { randomInt } = require("node:crypto");
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
@@ -112,31 +117,6 @@ function parseConcertReference(value) {
   }
 
   return { concertId, requestedSlug: referenceMatch[2] };
-}
-
-function publicConcertFields() {
-  return "concertId artist slug description publishedAt thumbnailUrl youtube.videoId youtube.viewCount youtube.likeCount";
-}
-
-function getThumbnailProxyUrl(req, concertId) {
-  return `${req.protocol}://${req.get("host")}/api/concerts/${concertId}/thumbnail`;
-}
-
-function toPublicConcert(concert, req) {
-  const { _id, youtube, ...publicConcert } = concert;
-  delete publicConcert.thumbnailUrl;
-
-  return {
-    ...publicConcert,
-    thumbnailUrl: getThumbnailProxyUrl(req, concert.concertId),
-    youtube: youtube
-      ? {
-          videoId: youtube.videoId,
-          viewCount: youtube.viewCount,
-          likeCount: youtube.likeCount,
-        }
-      : undefined,
-  };
 }
 
 function toPublicReview(review) {
@@ -365,6 +345,131 @@ router.get("/", async (req, res, next) => {
       nextPageToken: hasMore ? encodePageToken(items[items.length - 1]) : null,
       hasMore,
       total,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/popular", async (req, res, next) => {
+  try {
+    const limit = parseLimit(req.query.limit);
+    if (limit === null) {
+      res.status(400).json({
+        message: `limit must be a positive integer no greater than ${MAX_LIMIT}.`,
+      });
+      return;
+    }
+
+    const concerts = await Concert.aggregate([
+      {
+        $lookup: {
+          from: "logs",
+          let: { concertId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$concert", "$$concertId"] },
+                    { $ne: ["$watchedAt", null] },
+                  ],
+                },
+              },
+            },
+            { $group: { _id: "$user" } },
+            { $count: "count" },
+          ],
+          as: "watchedStats",
+        },
+      },
+      {
+        $lookup: {
+          from: "logs",
+          let: { concertId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$concert", "$$concertId"] },
+                    { $ne: ["$likedAt", null] },
+                  ],
+                },
+              },
+            },
+            { $group: { _id: "$user" } },
+            { $count: "count" },
+          ],
+          as: "likedStats",
+        },
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { concertId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$concert", "$$concertId"] },
+              },
+            },
+            { $count: "count" },
+          ],
+          as: "reviewStats",
+        },
+      },
+      {
+        $set: {
+          watchedCount: {
+            $ifNull: [{ $arrayElemAt: ["$watchedStats.count", 0] }, 0],
+          },
+          likedCount: {
+            $ifNull: [{ $arrayElemAt: ["$likedStats.count", 0] }, 0],
+          },
+          reviewCount: {
+            $ifNull: [{ $arrayElemAt: ["$reviewStats.count", 0] }, 0],
+          },
+        },
+      },
+      {
+        $set: {
+          popularityScore: {
+            $add: ["$watchedCount", "$likedCount", "$reviewCount"],
+          },
+        },
+      },
+    ]);
+
+    const sortedConcerts = [...concerts].sort((left, right) => {
+      return right.popularityScore - left.popularityScore;
+    });
+    const popularItems = [];
+
+    for (let index = 0; index < sortedConcerts.length; ) {
+      const score = sortedConcerts[index].popularityScore;
+      const tiedItems = [];
+      while (
+        index < sortedConcerts.length &&
+        sortedConcerts[index].popularityScore === score
+      ) {
+        tiedItems.push(sortedConcerts[index]);
+        index += 1;
+      }
+
+      while (tiedItems.length && popularItems.length < limit) {
+        popularItems.push(tiedItems.splice(randomInt(tiedItems.length), 1)[0]);
+      }
+    }
+
+    res.json({
+      items: popularItems.map((concert) => ({
+        ...toPublicConcert(concert, req),
+        watchedCount: concert.watchedCount,
+        likedCount: concert.likedCount,
+        reviewCount: concert.reviewCount,
+        popularityScore: concert.popularityScore,
+      })),
     });
   } catch (error) {
     next(error);
